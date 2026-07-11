@@ -29,8 +29,7 @@ struct ContentView: View {
     // Mode & PIN
     @AppStorage("isChildMode") private var isChildMode = false
     @AppStorage("parentPIN")   private var parentPIN   = ""
-    @State private var showPINSheet    = false
-    @State private var pinSheetIsSetup = false
+    @State private var showPINSheet = false
 
     // Timer state
     @State private var selectedMode             = TimerMode.add
@@ -91,8 +90,7 @@ struct ContentView: View {
                                     .fontWeight(.semibold)
                                 Spacer()
                                 Button {
-                                    showPINSheet    = true
-                                    pinSheetIsSetup = false
+                                    showPINSheet = true
                                 } label: {
                                     Label("切換家長模式", systemImage: "lock.open")
                                         .font(.caption.weight(.semibold))
@@ -152,13 +150,15 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showPINSheet) {
                 PINSheet(
-                    mode: pinSheetIsSetup ? .setup : .entry,
+                    mode: parentPIN.isEmpty ? .setup : .entry,
                     existingPIN: parentPIN
                 ) { newPIN in
-                    if pinSheetIsSetup {
-                        parentPIN  = newPIN
+                    if !newPIN.isEmpty {
+                        // Setup completed — save new PIN and enter child mode
+                        parentPIN   = newPIN
                         isChildMode = true
                     } else {
+                        // Entry succeeded — unlock parent mode
                         isChildMode = false
                     }
                 }
@@ -343,14 +343,12 @@ struct ContentView: View {
     private func handleModeToggle() {
         if isChildMode {
             // Switch to parent — requires PIN
-            pinSheetIsSetup = false
-            showPINSheet    = true
+            showPINSheet = true
         } else {
             // Switch to child
             if parentPIN.isEmpty {
-                // First time: set up PIN first
-                pinSheetIsSetup = true
-                showPINSheet    = true
+                // First time: set up PIN
+                showPINSheet = true
             } else {
                 isChildMode = true
             }
