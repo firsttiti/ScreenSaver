@@ -10,11 +10,13 @@ import UserNotifications
 
 @main
 struct ScreenSaverApp: App {
+    @StateObject private var store = TimeBankStore()
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .environmentObject(store)
         }
     }
 }

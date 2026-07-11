@@ -24,18 +24,24 @@ extension Color {
 // MARK: - ContentView
 
 struct ContentView: View {
-    @AppStorage("timeBankSeconds") private var timeBankSeconds = 0
-    @AppStorage("timerHistoryData") private var timerHistoryData = Data()
+    @EnvironmentObject private var store: TimeBankStore
 
-    @State private var selectedMode = TimerMode.add
-    @State private var activityName = ""
-    @State private var draftActivityName = ""
+    // Mode & PIN
+    @AppStorage("isChildMode") private var isChildMode = false
+    @AppStorage("parentPIN")   private var parentPIN   = ""
+    @State private var showPINSheet    = false
+    @State private var pinSheetIsSetup = false
+
+    // Timer state
+    @State private var selectedMode             = TimerMode.add
+    @State private var activityName             = ""
+    @State private var draftActivityName        = ""
     @State private var isActivitySheetPresented = false
-    @State private var isHistoryPresented = false
-    @State private var isRunning = false
-    @State private var sessionStartDate = Date()
-    @State private var sessionStartBankSeconds = 0
-    @State private var currentDate = Date()
+    @State private var isHistoryPresented       = false
+    @State private var isRunning                = false
+    @State private var sessionStartDate         = Date()
+    @State private var sessionStartBankSeconds  = 0
+    @State private var currentDate              = Date()
     @State private var alertMessage: String?
 
     private var history: [TimerRecord] { getHistory() }
@@ -46,9 +52,9 @@ struct ContentView: View {
     }
 
     private var displayedBankSeconds: Int {
-        guard isRunning else { return timeBankSeconds }
+        guard isRunning else { return store.timeBankSeconds }
         switch selectedMode {
-        case .add:      return timeBankSeconds + elapsedSeconds
+        case .add:      return store.timeBankSeconds + elapsedSeconds
         case .subtract: return max(0, sessionStartBankSeconds - elapsedSeconds)
         }
     }
@@ -62,7 +68,7 @@ struct ContentView: View {
     }
 
     private var canStart: Bool {
-        !isRunning && !activityName.trimmed.isEmpty && (selectedMode == .add || timeBankSeconds > 0)
+        !isRunning && !activityName.trimmed.isEmpty && (selectedMode == .add || store.timeBankSeconds > 0)
     }
 
     private var accentColors: [Color] {
@@ -77,6 +83,29 @@ struct ContentView: View {
 
                 ScrollView {
                     VStack(spacing: 20) {
+                        // Child mode banner
+                        if isChildMode {
+                            HStack(spacing: 10) {
+                                Image(systemName: "person.fill")
+                                Text("小孩模式")
+                                    .fontWeight(.semibold)
+                                Spacer()
+                                Button {
+                                    showPINSheet    = true
+                                    pinSheetIsSetup = false
+                                } label: {
+                                    Label("切換家長模式", systemImage: "lock.open")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color.macaronLavender)
+                                }
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(Color.macaronRose)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Color.macaronRose.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                        }
+
                         bankCard
                         controlsCard
                         actionButtons
@@ -96,6 +125,14 @@ struct ContentView: View {
             }
             .navigationTitle("時間銀行 🐷")
             .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { handleModeToggle() } label: {
+                        Image(systemName: isChildMode ? "lock.fill" : "person.badge.key.fill")
+                            .foregroundStyle(isChildMode ? Color.macaronRose : Color.macaronMint)
+                    }
+                }
+            }
             .task { await runTicker() }
             .sheet(isPresented: $isActivitySheetPresented) {
                 ActivityNameSheet(activityName: $draftActivityName, mode: selectedMode) {
@@ -106,11 +143,25 @@ struct ContentView: View {
             .sheet(isPresented: $isHistoryPresented) {
                 HistoryView(
                     records: history,
-                    totalSeconds: timeBankSeconds,
+                    totalSeconds: store.timeBankSeconds,
+                    isReadOnly: isChildMode,
                     onDelete: deleteRecord,
                     onSave: saveRecord,
                     clearHistory: clearHistory
                 )
+            }
+            .sheet(isPresented: $showPINSheet) {
+                PINSheet(
+                    mode: pinSheetIsSetup ? .setup : .entry,
+                    existingPIN: parentPIN
+                ) { newPIN in
+                    if pinSheetIsSetup {
+                        parentPIN  = newPIN
+                        isChildMode = true
+                    } else {
+                        isChildMode = false
+                    }
+                }
             }
         }
     }
@@ -125,6 +176,14 @@ struct ContentView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.9))
                     Spacer()
+                    if isChildMode {
+                        Text("小孩模式")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(.white.opacity(0.25), in: Capsule())
+                    }
                     Image(systemName: "chevron.right.circle.fill")
                         .font(.title3)
                         .foregroundStyle(.white.opacity(0.7))
@@ -136,7 +195,7 @@ struct ContentView: View {
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.12), radius: 4, x: 0, y: 2)
 
-                Text("點擊查看紀錄")
+                Text(isChildMode ? "點擊查看紀錄（唯讀）" : "點擊查看紀錄")
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.65))
             }
@@ -145,8 +204,7 @@ struct ContentView: View {
             .background(
                 LinearGradient(
                     colors: displayedBankSeconds == 0 ? [.macaronRose, .macaronPeach] : [.macaronMint, .macaronSky],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
+                    startPoint: .topLeading, endPoint: .bottomTrailing
                 ),
                 in: RoundedRectangle(cornerRadius: 28)
             )
@@ -163,7 +221,6 @@ struct ContentView: View {
 
     private var controlsCard: some View {
         VStack(spacing: 18) {
-            // Mode picker
             HStack(spacing: 4) {
                 ForEach(TimerMode.allCases) { mode in
                     Button {
@@ -192,7 +249,6 @@ struct ContentView: View {
             .padding(4)
             .background(Color.white.opacity(0.75), in: RoundedRectangle(cornerRadius: 16))
 
-            // Activity selector
             Button {
                 draftActivityName = activityName
                 isActivitySheetPresented = true
@@ -216,13 +272,11 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .disabled(isRunning)
 
-            // Timer display
             VStack(spacing: 4) {
                 Text(isRunning ? selectedMode.timerTitle : "準備開始")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                     .tracking(0.8)
-
                 Text(formatDuration(displayTimerSeconds))
                     .font(.system(size: 44, weight: .semibold, design: .rounded))
                     .monospacedDigit()
@@ -284,17 +338,36 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Logic
+    // MARK: - Mode Toggle
+
+    private func handleModeToggle() {
+        if isChildMode {
+            // Switch to parent — requires PIN
+            pinSheetIsSetup = false
+            showPINSheet    = true
+        } else {
+            // Switch to child
+            if parentPIN.isEmpty {
+                // First time: set up PIN first
+                pinSheetIsSetup = true
+                showPINSheet    = true
+            } else {
+                isChildMode = true
+            }
+        }
+    }
+
+    // MARK: - Timer Logic
 
     private func startSession() {
         let cleanName = activityName.trimmed
         guard !cleanName.isEmpty else { alertMessage = "請先輸入活動名稱。"; return }
-        if selectedMode == .subtract && timeBankSeconds <= 0 { alertMessage = "銀行沒有時間可以扣除。"; return }
+        if selectedMode == .subtract && store.timeBankSeconds <= 0 { alertMessage = "銀行沒有時間可以扣除。"; return }
         alertMessage = nil
-        sessionStartDate = Date()
-        currentDate = sessionStartDate
-        sessionStartBankSeconds = timeBankSeconds
-        isRunning = true
+        sessionStartDate           = Date()
+        currentDate                = sessionStartDate
+        sessionStartBankSeconds    = store.timeBankSeconds
+        isRunning                  = true
     }
 
     private func finishSession(bankHitZero: Bool) {
@@ -304,13 +377,13 @@ struct ContentView: View {
         switch selectedMode {
         case .add:
             appliedSeconds = duration
-            timeBankSeconds += appliedSeconds
+            store.setBank(store.timeBankSeconds + appliedSeconds)
         case .subtract:
             appliedSeconds = min(duration, sessionStartBankSeconds)
-            timeBankSeconds = max(0, sessionStartBankSeconds - appliedSeconds)
+            store.setBank(max(0, sessionStartBankSeconds - appliedSeconds))
         }
-        appendRecord(durationSeconds: appliedSeconds, bankAfterSeconds: timeBankSeconds)
-        isRunning = false
+        appendRecord(durationSeconds: appliedSeconds, bankAfterSeconds: store.timeBankSeconds)
+        isRunning   = false
         currentDate = Date()
         if bankHitZero { alertMessage = "銀行時間已歸零。"; triggerEmptyBankAlert() }
     }
@@ -359,16 +432,16 @@ struct ContentView: View {
             )
         }
         saveHistory(Array(sorted.reversed()))
-        timeBankSeconds = bank
+        store.setBank(bank)
     }
 
     private func getHistory() -> [TimerRecord] {
-        guard !timerHistoryData.isEmpty else { return [] }
-        return (try? JSONDecoder().decode([TimerRecord].self, from: timerHistoryData)) ?? []
+        guard !store.historyData.isEmpty else { return [] }
+        return (try? JSONDecoder().decode([TimerRecord].self, from: store.historyData)) ?? []
     }
 
     private func saveHistory(_ records: [TimerRecord]) {
-        timerHistoryData = (try? JSONEncoder().encode(records)) ?? Data()
+        store.setHistory((try? JSONEncoder().encode(records)) ?? Data())
     }
 
     private func clearHistory() { recalculateAndSave([]) }
@@ -386,7 +459,7 @@ struct ContentView: View {
         AudioServicesPlayAlertSound(SystemSoundID(1005))
         let content = UNMutableNotificationContent()
         content.title = "時間銀行已歸零"
-        content.body = "\(activityName.trimmed) 已把銀行時間扣完。"
+        content.body  = "\(activityName.trimmed) 已把銀行時間扣完。"
         content.sound = .default
         let request = UNNotificationRequest(
             identifier: UUID().uuidString, content: content,
@@ -411,7 +484,7 @@ struct ContentView: View {
 private enum TimerMode: String, CaseIterable, Codable, Identifiable {
     case add, subtract
     var id: String { rawValue }
-    var title: String { self == .add ? "加時" : "減時" }
+    var title: String     { self == .add ? "加時" : "減時" }
     var timerTitle: String { self == .add ? "已累積" : "剩餘可扣" }
     var historySymbol: String { self == .add ? "+" : "-" }
 }
@@ -499,6 +572,7 @@ private struct ActivityNameSheet: View {
 private struct HistoryView: View {
     let records: [TimerRecord]
     let totalSeconds: Int
+    let isReadOnly: Bool
     let onDelete: (UUID) -> Void
     let onSave: (TimerRecord) -> Void
     let clearHistory: () -> Void
@@ -512,7 +586,6 @@ private struct HistoryView: View {
             ZStack {
                 LinearGradient(colors: [.bgStart, .bgEnd], startPoint: .topLeading, endPoint: .bottomTrailing)
                     .ignoresSafeArea()
-
                 List {
                     Section {
                         HStack {
@@ -522,25 +595,16 @@ private struct HistoryView: View {
                             Spacer()
                             Text(formatDuration(totalSeconds))
                                 .font(.headline.monospacedDigit())
-                                .foregroundStyle(.primary)
                         }
                         .padding(.vertical, 2)
                     }
 
-                    Section("過往紀錄") {
+                    Section(isReadOnly ? "過往紀錄（唯讀）" : "過往紀錄") {
                         if records.isEmpty {
                             ContentUnavailableView("尚無紀錄", systemImage: "clock.arrow.circlepath")
                                 .listRowBackground(Color.clear)
                         } else {
-                            ForEach(records) { record in
-                                HistoryRow(record: record, formatDuration: formatDuration)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { editingRecord = record }
-                                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                            }
-                            .onDelete { offsets in
-                                for i in offsets { onDelete(records[i].id) }
-                            }
+                            recordsList
                         }
                     }
                 }
@@ -549,20 +613,21 @@ private struct HistoryView: View {
             .navigationTitle("銀行紀錄")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") { dismiss() }
-                        .fontWeight(.medium)
+                    Button("完成") { dismiss() }.fontWeight(.medium)
                 }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { isAddingRecord = true } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .foregroundStyle(Color.macaronMint)
-                            .font(.title3)
+                if !isReadOnly {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { isAddingRecord = true } label: {
+                            Image(systemName: "plus.circle.fill")
+                                .foregroundStyle(Color.macaronMint)
+                                .font(.title3)
+                        }
                     }
-                }
-                ToolbarItem(placement: .destructiveAction) {
-                    if !records.isEmpty {
-                        Button("清除") { clearHistory() }
-                            .foregroundStyle(Color.macaronRose)
+                    ToolbarItem(placement: .destructiveAction) {
+                        if !records.isEmpty {
+                            Button("清除") { clearHistory() }
+                                .foregroundStyle(Color.macaronRose)
+                        }
                     }
                 }
             }
@@ -575,6 +640,24 @@ private struct HistoryView: View {
                 EditRecordSheet(record: nil) { name, mode, duration, date in
                     onSave(TimerRecord(date: date, activityName: name, mode: mode, durationSeconds: duration, bankAfterSeconds: 0))
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var recordsList: some View {
+        if isReadOnly {
+            ForEach(records) { record in
+                HistoryRow(record: record, formatDuration: formatDuration)
+            }
+        } else {
+            ForEach(records) { record in
+                HistoryRow(record: record, formatDuration: formatDuration)
+                    .contentShape(Rectangle())
+                    .onTapGesture { editingRecord = record }
+            }
+            .onDelete { offsets in
+                for i in offsets { onDelete(records[i].id) }
             }
         }
     }
@@ -597,11 +680,9 @@ private struct HistoryRow: View {
                 .fill(record.mode == .add ? Color.macaronMint : Color.macaronRose)
                 .frame(width: 4)
                 .padding(.vertical, 8)
-
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text(record.activityName)
-                        .font(.subheadline.weight(.semibold))
+                    Text(record.activityName).font(.subheadline.weight(.semibold))
                     Spacer()
                     Text("\(record.mode.historySymbol)\(formatDuration(record.durationSeconds))")
                         .font(.subheadline.monospacedDigit().weight(.medium))
@@ -612,8 +693,7 @@ private struct HistoryRow: View {
                     Spacer()
                     Text("銀行 \(formatDuration(record.bankAfterSeconds))")
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 6)
@@ -636,10 +716,10 @@ private struct EditRecordSheet: View {
 
     init(record: TimerRecord?, save: @escaping (String, TimerMode, Int, Date) -> Void) {
         self.isNew = record == nil
-        self.save = save
+        self.save  = save
         let d = record?.durationSeconds ?? 0
         _activityName = State(initialValue: record?.activityName ?? "")
-        _mode = State(initialValue: record?.mode ?? .add)
+        _mode    = State(initialValue: record?.mode ?? .add)
         _hours   = State(initialValue: d / 3600)
         _minutes = State(initialValue: (d % 3600) / 60)
         _seconds = State(initialValue: d % 60)
@@ -656,33 +736,25 @@ private struct EditRecordSheet: View {
                     .ignoresSafeArea()
                 Form {
                     Section("活動") {
-                        TextField("活動名稱", text: $activityName)
-                            .textInputAutocapitalization(.never)
+                        TextField("活動名稱", text: $activityName).textInputAutocapitalization(.never)
                         Picker("類型", selection: $mode) {
                             ForEach(TimerMode.allCases) { m in Text(m.title).tag(m) }
                         }
                     }
-
                     Section("時間長度") {
                         HStack(spacing: 0) {
                             Picker("小時", selection: $hours) {
                                 ForEach(0..<24, id: \.self) { Text("\($0) 時").tag($0) }
-                            }
-                            .pickerStyle(.wheel).frame(maxWidth: .infinity)
-
+                            }.pickerStyle(.wheel).frame(maxWidth: .infinity)
                             Picker("分鐘", selection: $minutes) {
                                 ForEach(0..<60, id: \.self) { Text("\($0) 分").tag($0) }
-                            }
-                            .pickerStyle(.wheel).frame(maxWidth: .infinity)
-
+                            }.pickerStyle(.wheel).frame(maxWidth: .infinity)
                             Picker("秒", selection: $seconds) {
                                 ForEach(0..<60, id: \.self) { Text("\($0) 秒").tag($0) }
-                            }
-                            .pickerStyle(.wheel).frame(maxWidth: .infinity)
+                            }.pickerStyle(.wheel).frame(maxWidth: .infinity)
                         }
                         .frame(height: 150)
                     }
-
                     Section("日期時間") {
                         DatePicker("時間", selection: $date).datePickerStyle(.compact)
                     }
@@ -694,11 +766,173 @@ private struct EditRecordSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("儲存") { save(activityName.trimmed, mode, totalSeconds, date); dismiss() }
-                        .disabled(!canSave)
-                        .fontWeight(.semibold)
+                        .disabled(!canSave).fontWeight(.semibold)
                 }
             }
         }
+    }
+}
+
+// MARK: - PINSheet
+
+private struct PINSheet: View {
+    enum SheetMode { case setup, entry }
+
+    let mode: SheetMode
+    let existingPIN: String
+    let onSuccess: (String) -> Void
+
+    @State private var firstPIN   = ""
+    @State private var confirmPIN = ""
+    @State private var isConfirming  = false
+    @State private var errorMessage  = ""
+    @Environment(\.dismiss) private var dismiss
+
+    private var displayPIN: String { isConfirming ? confirmPIN : firstPIN }
+
+    private var title: String {
+        switch mode {
+        case .setup:  return isConfirming ? "再輸入一次確認" : "設定家長密碼"
+        case .entry:  return "輸入家長密碼"
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                LinearGradient(colors: [.bgStart, .bgEnd], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .ignoresSafeArea()
+
+                VStack(spacing: 36) {
+                    Spacer()
+
+                    VStack(spacing: 12) {
+                        Image(systemName: "lock.circle.fill")
+                            .font(.system(size: 64))
+                            .foregroundStyle(Color.macaronLavender)
+                        Text(title)
+                            .font(.title2.weight(.semibold))
+                    }
+
+                    // PIN dots
+                    HStack(spacing: 22) {
+                        ForEach(0..<4, id: \.self) { i in
+                            Circle()
+                                .fill(i < displayPIN.count ? Color.macaronLavender : Color.gray.opacity(0.25))
+                                .frame(width: 22, height: 22)
+                                .animation(.spring(duration: 0.2), value: displayPIN.count)
+                        }
+                    }
+
+                    if !errorMessage.isEmpty {
+                        Text(errorMessage)
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                    }
+
+                    // Number pad
+                    VStack(spacing: 14) {
+                        ForEach([["1","2","3"], ["4","5","6"], ["7","8","9"]], id: \.self) { row in
+                            HStack(spacing: 20) {
+                                ForEach(row, id: \.self) { digit in
+                                    PINButton(label: digit) { addDigit(digit) }
+                                }
+                            }
+                        }
+                        HStack(spacing: 20) {
+                            Color.clear.frame(width: 80, height: 80)
+                            PINButton(label: "0") { addDigit("0") }
+                            Button { deleteDigit() } label: {
+                                Image(systemName: "delete.left")
+                                    .font(.title2)
+                                    .frame(width: 80, height: 80)
+                                    .foregroundStyle(Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Spacer()
+                }
+                .padding(.horizontal, 20)
+            }
+            .navigationTitle("")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func addDigit(_ d: String) {
+        errorMessage = ""
+        if isConfirming {
+            guard confirmPIN.count < 4 else { return }
+            confirmPIN += d
+            if confirmPIN.count == 4 { handleComplete() }
+        } else {
+            guard firstPIN.count < 4 else { return }
+            firstPIN += d
+            if firstPIN.count == 4 { handleComplete() }
+        }
+    }
+
+    private func deleteDigit() {
+        errorMessage = ""
+        if isConfirming {
+            guard !confirmPIN.isEmpty else { return }
+            confirmPIN = String(confirmPIN.dropLast())
+        } else {
+            guard !firstPIN.isEmpty else { return }
+            firstPIN = String(firstPIN.dropLast())
+        }
+    }
+
+    private func handleComplete() {
+        switch mode {
+        case .setup:
+            if !isConfirming {
+                isConfirming = true
+            } else {
+                if confirmPIN == firstPIN {
+                    onSuccess(firstPIN)
+                    dismiss()
+                } else {
+                    errorMessage = "密碼不一致，請重新設定"
+                    firstPIN     = ""
+                    confirmPIN   = ""
+                    isConfirming = false
+                }
+            }
+        case .entry:
+            if firstPIN == existingPIN {
+                onSuccess("")
+                dismiss()
+            } else {
+                errorMessage = "密碼錯誤，請再試一次"
+                firstPIN     = ""
+            }
+        }
+    }
+}
+
+// MARK: - PINButton
+
+private struct PINButton: View {
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(.title.weight(.medium))
+                .frame(width: 80, height: 80)
+                .background(Color.white.opacity(0.82), in: Circle())
+                .shadow(color: .macaronLavender.opacity(0.2), radius: 4, x: 0, y: 2)
+                .foregroundStyle(Color.primary)
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -708,4 +942,4 @@ private extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
-#Preview { ContentView() }
+#Preview { ContentView().environmentObject(TimeBankStore()) }
